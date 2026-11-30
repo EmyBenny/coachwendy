@@ -1,0 +1,475 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Client coaching profile and wellness targets without PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "goalTrack": {
+          "type": "string",
+          "enum": ["weight-loss", "keep-fit", "healthy-eating"]
+        },
+        "targetWeightKg": {
+          "type": "number"
+        },
+        "dailyCalorieGoal": {
+          "type": "number"
+        },
+        "dailyStepsGoal": {
+          "type": "number"
+        },
+        "dailyWaterMlGoal": {
+          "type": "number"
+        },
+        "wearableDeviceName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "notificationsEnabled": {
+          "type": "boolean"
+        },
+        "reminderMorningTime": {
+          "type": "string",
+          "pattern": "^[0-2][0-9]:[0-5][0-9]$",
+          "maxLength": 5
+        },
+        "reminderEveningTime": {
+          "type": "string",
+          "pattern": "^[0-2][0-9]:[0-5][0-9]$",
+          "maxLength": 5
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "goalTrack",
+        "targetWeightKg",
+        "dailyCalorieGoal",
+        "dailyStepsGoal",
+        "dailyWaterMlGoal",
+        "wearableDeviceName",
+        "notificationsEnabled",
+        "reminderMorningTime",
+        "reminderEveningTime",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII document for user email and starting metrics.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "startingWeightKg": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "startingWeightKg", "updatedAt"]
+    },
+    "DailyLog": {
+      "title": "DailyLog",
+      "description": "Daily progress metrics and synced wearable data for a user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateId": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "maxLength": 10
+        },
+        "weightKg": {
+          "type": "number"
+        },
+        "steps": {
+          "type": "number"
+        },
+        "activeMinutes": {
+          "type": "number"
+        },
+        "caloriesBurned": {
+          "type": "number"
+        },
+        "waterMl": {
+          "type": "number"
+        },
+        "sleepHours": {
+          "type": "number"
+        },
+        "avgHeartRate": {
+          "type": "number"
+        },
+        "wearableSource": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "completedWorkouts": {
+          "type": "array"
+        },
+        "focusNote": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "dateId",
+        "weightKg",
+        "steps",
+        "activeMinutes",
+        "caloriesBurned",
+        "waterMl",
+        "sleepHours",
+        "avgHeartRate",
+        "wearableSource",
+        "completedWorkouts",
+        "focusNote",
+        "updatedAt"
+      ]
+    },
+    "MealLog": {
+      "title": "MealLog",
+      "description": "Individual logged meal with macros and optional photo.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateId": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "maxLength": 10
+        },
+        "mealSlot": {
+          "type": "string",
+          "enum": ["breakfast", "lunch", "dinner", "snack"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "calories": {
+          "type": "number"
+        },
+        "proteinG": {
+          "type": "number"
+        },
+        "carbsG": {
+          "type": "number"
+        },
+        "fatG": {
+          "type": "number"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "photoDataUrl": {
+          "type": "string",
+          "maxLength": 350000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "dateId",
+        "mealSlot",
+        "title",
+        "calories",
+        "proteinG",
+        "carbsG",
+        "fatG",
+        "notes",
+        "photoDataUrl",
+        "createdAt"
+      ]
+    },
+    "ProgressPhoto": {
+      "title": "ProgressPhoto",
+      "description": "Securely stored client progress check-in photo.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateId": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "maxLength": 10
+        },
+        "angle": {
+          "type": "string",
+          "enum": ["front", "side", "back"]
+        },
+        "weightKg": {
+          "type": "number"
+        },
+        "caption": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "imageDataUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "dateId",
+        "angle",
+        "weightKg",
+        "caption",
+        "imageDataUrl",
+        "createdAt"
+      ]
+    },
+    "Challenge": {
+      "title": "Challenge",
+      "description": "Community fitness and nutrition accountability challenge.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "category": {
+          "type": "string",
+          "enum": ["weight-loss", "keep-fit", "healthy-eating"]
+        },
+        "goalTarget": {
+          "type": "number"
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "durationDays": {
+          "type": "number"
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "description",
+        "category",
+        "goalTarget",
+        "unit",
+        "durationDays",
+        "isActive",
+        "createdByUid",
+        "createdAt"
+      ]
+    },
+    "ChallengeParticipant": {
+      "title": "ChallengeParticipant",
+      "description": "Participant progress and leaderboard standing within a challenge.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "challengeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "points": {
+          "type": "number"
+        },
+        "streakDays": {
+          "type": "number"
+        },
+        "progressValue": {
+          "type": "number"
+        },
+        "cheersReceived": {
+          "type": "number"
+        },
+        "lastCheckInDate": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "maxLength": 10
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "challengeId",
+        "displayName",
+        "points",
+        "streakDays",
+        "progressValue",
+        "cheersReceived",
+        "lastCheckInDate",
+        "joinedAt",
+        "updatedAt"
+      ]
+    },
+    "ChallengeCheer": {
+      "title": "ChallengeCheer",
+      "description": "Encouragement note posted on the community challenge feed.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "challengeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "challengeId", "authorName", "message", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Client wellness preferences and goal targets (no PII)."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Owner-only isolated PII document."
+    },
+    "/users/{userId}/dailyLogs/{dateId}": {
+      "schema": { "$ref": "#/entities/DailyLog" },
+      "description": "Owner-only daily fitness and wearable tracking logs."
+    },
+    "/users/{userId}/mealLogs/{logId}": {
+      "schema": { "$ref": "#/entities/MealLog" },
+      "description": "Owner-only meal logs with macro totals and optional photo."
+    },
+    "/users/{userId}/progressPhotos/{photoId}": {
+      "schema": { "$ref": "#/entities/ProgressPhoto" },
+      "description": "Owner-only private progress check-in photos."
+    },
+    "/challenges/{challengeId}": {
+      "schema": { "$ref": "#/entities/Challenge" },
+      "description": "Active community fitness and nutrition challenges."
+    },
+    "/challenges/{challengeId}/participants/{participantUid}": {
+      "schema": { "$ref": "#/entities/ChallengeParticipant" },
+      "description": "Participant standing and leaderboard points per challenge."
+    },
+    "/challenges/{challengeId}/cheers/{cheerId}": {
+      "schema": { "$ref": "#/entities/ChallengeCheer" },
+      "description": "Community encouragement feed messages per challenge."
+    }
+  }
+}

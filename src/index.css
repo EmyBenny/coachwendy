@@ -1,0 +1,61 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --cw-canvas: #f4f7fc;
+    --cw-surface: #ffffff;
+    --cw-surface-tint: #ebf1fa;
+    --cw-navy-deep: #0b1f3a;
+    --cw-navy-mid: #14325c;
+    --cw-cobalt: #1d4ed8;
+    --cw-sky: #0284c7;
+    --cw-text-primary: #0b1f3a;
+    --cw-text-secondary: #4a5f7d;
+    --cw-hairline: #dce4f2;
+  }
+
+  html {
+    background-color: #f4f7fc;
+    color: #0b1f3a;
+    font-family: "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-tap-highlight-color: transparent;
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+
+  .font-mono-num {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.cw-card {
+  background-color: #ffffff;
+  border: 1px solid #dce4f2;
+  box-shadow: 0 10px 28px -14px rgba(11, 31, 58, 0.08);
+}
+
+.cw-navy-panel {
+  background: linear-gradient(145deg, #0b1f3a 0%, #132d54 100%);
+  color: #f8fafc;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

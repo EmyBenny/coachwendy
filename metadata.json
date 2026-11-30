@@ -1,0 +1,6 @@
+{
+  "name": "Coach Wendy",
+  "description": "Minimalist navy blue health coaching app for meal plan menus, weight loss and keep-fit training, daily progress tracking, wearable sync, offline plans, private progress photo vault, and community accountability challenges.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
