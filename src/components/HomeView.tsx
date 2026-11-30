@@ -3,8 +3,11 @@ import {
   Activity,
   ArrowRight,
   Bell,
+  CalendarClock,
   CheckCircle2,
+  CreditCard,
   Dumbbell,
+  HeartHandshake,
   HeartPulse,
   Lock,
   ShieldCheck,
@@ -16,13 +19,33 @@ import {
   COACH_WENDY_PORTRAIT,
   TRAINING_STUDIO_BANNER,
 } from '../data/coachingPlans';
-import { AppTab, GoalTrack, PlansSubTab } from '../types/coach';
+import {
+  AppTab,
+  ConsultationRequest,
+  GoalTrack,
+  PlansSubTab,
+  SiteSettings,
+  UserProfile,
+} from '../types/coach';
+import { formatNaira } from './MembershipModal';
 
 interface HomeViewProps {
   isSignedIn: boolean;
+  isEmailVerified: boolean;
+  siteSettings: SiteSettings;
+  profile: UserProfile | null;
+  myConsultations: ConsultationRequest[];
   onSignIn: () => void;
+  onOpenMembership: () => void;
   onNavigate: (tab: AppTab, subTab?: PlansSubTab) => void;
   onSelectTrackPreset: (track: GoalTrack) => Promise<void>;
+  onSubmitConsultation: (input: {
+    fullName: string;
+    email: string;
+    goalTrack: GoalTrack;
+    preferredDate: string;
+    notes: string;
+  }) => Promise<void>;
 }
 
 const TRACK_DETAILS: Record<
@@ -84,9 +107,15 @@ const TRACK_DETAILS: Record<
 
 export const HomeView: React.FC<HomeViewProps> = ({
   isSignedIn,
+  isEmailVerified,
+  siteSettings,
+  profile,
+  myConsultations,
   onSignIn,
+  onOpenMembership,
   onNavigate,
   onSelectTrackPreset,
+  onSubmitConsultation,
 }) => {
   const [selectedTrack, setSelectedTrack] = useState<GoalTrack>('weight-loss');
   const [trackApplied, setTrackApplied] = useState(false);
@@ -94,14 +123,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [leadName, setLeadName] = useState('');
   const [leadEmail, setLeadEmail] = useState('');
   const [leadGoal, setLeadGoal] = useState<GoalTrack>('weight-loss');
+  const [preferredDate, setPreferredDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [leadNotes, setLeadNotes] = useState('');
   const [leadError, setLeadError] = useState('');
+  const [leadSubmitting, setLeadSubmitting] = useState(false);
   const [leadSubmitted, setLeadSubmitted] = useState(false);
 
   const activeTrack = TRACK_DETAILS[selectedTrack];
+  const monthlyPrice = formatNaira(siteSettings.monthlyPriceNgn || 20000);
+  const isMemberActive = profile?.subscriptionStatus === 'active';
+  const isMemberPending = profile?.subscriptionStatus === 'pending';
 
   const handleApplyTrack = async () => {
-    if (!isSignedIn) {
+    if (!isSignedIn || !isEmailVerified) {
       onSignIn();
       return;
     }
@@ -110,9 +144,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
     window.setTimeout(() => setTrackApplied(false), 2000);
   };
 
-  const handleConsultationSubmit = (e: React.FormEvent) => {
+  const handleConsultationSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLeadError('');
+    if (!isSignedIn || !isEmailVerified) {
+      onSignIn();
+      return;
+    }
     if (!leadName.trim()) {
       setLeadError('Please enter your name.');
       return;
@@ -121,7 +159,22 @@ export const HomeView: React.FC<HomeViewProps> = ({
       setLeadError('Please enter a valid email address.');
       return;
     }
-    setLeadSubmitted(true);
+    setLeadSubmitting(true);
+    try {
+      await onSubmitConsultation({
+        fullName: leadName.trim(),
+        email: leadEmail.trim(),
+        goalTrack: leadGoal,
+        preferredDate,
+        notes: leadNotes.trim(),
+      });
+      setLeadSubmitted(true);
+      setLeadNotes('');
+    } catch (err) {
+      setLeadError(err instanceof Error ? err.message : 'Unable to save consultation request.');
+    } finally {
+      setLeadSubmitting(false);
+    }
   };
 
   return (
@@ -137,7 +190,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </div>
 
             <h1 className="font-display text-3xl sm:text-5xl font-bold tracking-tight text-[#0B1F3A] leading-[1.1] text-balance">
-              Clinical clarity for weight loss, strength, and everyday health.
+              {siteSettings.heroHeadline}
             </h1>
 
             <p className="text-base sm:text-lg text-[#4A5F7D] leading-relaxed max-w-2xl">
@@ -153,6 +206,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
             >
               Open Daily Tracker
               <ArrowRight className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenMembership}
+              className="min-h-[48px] px-5 py-3 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+            >
+              <CreditCard className="w-4 h-4" />
+              {isMemberActive
+                ? 'Active Member'
+                : isMemberPending
+                ? 'Membership Pending'
+                : `Join All-Access · ${monthlyPrice}/mo`}
             </button>
 
             <button
@@ -181,6 +247,82 @@ export const HomeView: React.FC<HomeViewProps> = ({
               Metabolic Conditioning, Weight Management &amp; Preventive Nutrition Specialist
             </p>
           </div>
+        </div>
+      </section>
+
+      {/* Monthly Subscription Plan Highlight (₦20,000 / month) */}
+      <section className="cw-navy-panel rounded-3xl p-6 sm:p-8 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+        <div className="lg:col-span-7 space-y-4">
+          <div className="text-xs font-mono-num text-[#93C5FD]">
+            {siteSettings.planTitle}
+          </div>
+          <h2 className="font-display text-2xl sm:text-3xl font-bold text-white tracking-tight">
+            One monthly subscription of {monthlyPrice} covers your entire coaching plan.
+          </h2>
+          <p className="text-sm text-[#CBD5E1] leading-relaxed max-w-2xl">
+            Every active subscriber receives full access to 1-on-1 health consultation, tailored meal planning, daily guided workouts, and open participation in community accountability challenges.
+          </p>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+            {[
+              { icon: HeartHandshake, title: 'Personal Consultation', desc: '1-on-1 health intake & coach review' },
+              { icon: Utensils, title: 'Meal Planning Menu', desc: 'Daily fat-loss & clean-eating macros' },
+              { icon: Dumbbell, title: 'Daily Workouts', desc: 'Guided routines & timer tracker' },
+              { icon: Users, title: 'Community & Challenges', desc: 'Open access to streaks & leaderboard' },
+            ].map((item) => {
+              const Icon = item.icon;
+              return (
+                <div
+                  key={item.title}
+                  className="rounded-2xl bg-white/8 border border-white/15 p-3.5 flex items-start gap-3"
+                >
+                  <Icon className="w-5 h-5 text-[#93C5FD] shrink-0 mt-0.5" />
+                  <div>
+                    <div className="text-xs font-semibold text-white">{item.title}</div>
+                    <div className="text-[11px] text-[#CBD5E1]">{item.desc}</div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="lg:col-span-5 rounded-2xl bg-white/10 border border-white/20 p-6 space-y-4">
+          <div className="space-y-1">
+            <span className="text-xs text-[#93C5FD] font-medium">Monthly Membership</span>
+            <div className="font-mono-num text-4xl font-bold text-white">
+              {monthlyPrice}
+              <span className="text-sm font-normal text-[#CBD5E1]"> / month</span>
+            </div>
+          </div>
+
+          <ul className="space-y-2 text-xs text-[#E2E8F0]">
+            <li className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-[#93C5FD] shrink-0" />
+              Consultation + weekly check-in feedback
+            </li>
+            <li className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-[#93C5FD] shrink-0" />
+              Offline meal menus &amp; daily workout studio
+            </li>
+            <li className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-[#93C5FD] shrink-0" />
+              Open Community &amp; Challenge leaderboard
+            </li>
+          </ul>
+
+          <button
+            type="button"
+            onClick={onOpenMembership}
+            className="w-full min-h-[48px] rounded-xl bg-white hover:bg-[#EBF1FA] text-[#0B1F3A] text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+          >
+            <CreditCard className="w-4 h-4 text-[#1D4ED8]" />
+            {isMemberActive
+              ? 'Manage Active Plan'
+              : isMemberPending
+              ? 'Activation Pending Review'
+              : `Subscribe Monthly — ${monthlyPrice}`}
+          </button>
         </div>
       </section>
 
@@ -470,7 +612,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   <CheckCircle2 className="w-4 h-4" />
                   Applied to Your Profile
                 </>
-              ) : isSignedIn ? (
+              ) : isSignedIn && isEmailVerified ? (
                 'Apply Protocol to My Tracker'
               ) : (
                 'Sign In to Apply Protocol'
@@ -484,22 +626,51 @@ export const HomeView: React.FC<HomeViewProps> = ({
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-5 space-y-3">
           <h2 className="font-display text-2xl font-bold text-[#0B1F3A] tracking-tight">
-            Request a personal health intake
+            Book a 1-on-1 personal consultation
           </h2>
           <p className="text-sm text-[#4A5F7D] leading-relaxed">
-            Share your primary health objective, dietary preferences, or injury considerations. Wendy reviews new client check-ins daily to tailor calorie targets and safe movement progressions.
+            Included in your {monthlyPrice}/month Coach Wendy subscription. Share your primary health objective, preferred consultation date, and dietary notes for Wendy to review in real time.
           </p>
+
+          {myConsultations.length > 0 && (
+            <div className="space-y-2 pt-2">
+              <div className="text-xs font-semibold text-[#0B1F3A]">Your Consultation Status</div>
+              {myConsultations.slice(0, 2).map((c) => (
+                <div
+                  key={c.id}
+                  className="rounded-xl bg-white border border-[#DCE4F2] p-3 text-xs space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono-num text-[#0B1F3A] font-semibold">
+                      <CalendarClock className="w-3.5 h-3.5 inline mr-1 text-[#1D4ED8]" />
+                      {c.preferredDate}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-[#EBF1FA] text-[#1D4ED8] font-semibold uppercase text-[10px]">
+                      {c.status}
+                    </span>
+                  </div>
+                  {c.coachNotes && (
+                    <p className="text-[#4A5F7D]">Coach Wendy: {c.coachNotes}</p>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="lg:col-span-7 cw-card rounded-3xl p-6 sm:p-8">
-          {leadSubmitted ? (
+          {!siteSettings.consultationBookingOpen ? (
+            <div className="py-6 text-sm text-[#4A5F7D]">
+              New consultation slots are temporarily paused by Coach Wendy. Check back soon or open your Daily Tracker.
+            </div>
+          ) : leadSubmitted ? (
             <div className="space-y-3 py-4">
               <div className="flex items-center gap-2 text-[#1D4ED8] font-semibold text-base">
                 <CheckCircle2 className="w-5 h-5" />
-                <span>Intake request received</span>
+                <span>Consultation request saved</span>
               </div>
               <p className="text-sm text-[#4A5F7D] leading-relaxed">
-                Thank you, {leadName}. Your {leadGoal.replace('-', ' ')} profile note is ready—open your Daily Tracker to begin logging today’s metrics and meals.
+                Thank you, {leadName}. Coach Wendy can now see your {leadGoal.replace('-', ' ')} consultation request for {preferredDate} in her studio portal.
               </p>
               <button
                 type="button"
@@ -539,18 +710,31 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 </label>
               </div>
 
-              <label className="space-y-1.5 block">
-                <span className="text-xs font-medium text-[#4A5F7D]">Primary Focus</span>
-                <select
-                  value={leadGoal}
-                  onChange={(e) => setLeadGoal(e.target.value as GoalTrack)}
-                  className="w-full min-h-[44px] rounded-xl bg-[#F4F7FC] border border-[#DCE4F2] px-3.5 text-sm text-[#0B1F3A]"
-                >
-                  <option value="weight-loss">Sustainable Weight Loss</option>
-                  <option value="keep-fit">Keep Fit &amp; Functional Strength</option>
-                  <option value="healthy-eating">Preventive Health &amp; Clean Eating</option>
-                </select>
-              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1.5 block">
+                  <span className="text-xs font-medium text-[#4A5F7D]">Primary Focus</span>
+                  <select
+                    value={leadGoal}
+                    onChange={(e) => setLeadGoal(e.target.value as GoalTrack)}
+                    className="w-full min-h-[44px] rounded-xl bg-[#F4F7FC] border border-[#DCE4F2] px-3.5 text-sm text-[#0B1F3A]"
+                  >
+                    <option value="weight-loss">Sustainable Weight Loss</option>
+                    <option value="keep-fit">Keep Fit &amp; Functional Strength</option>
+                    <option value="healthy-eating">Preventive Health &amp; Clean Eating</option>
+                  </select>
+                </label>
+
+                <label className="space-y-1.5 block">
+                  <span className="text-xs font-medium text-[#4A5F7D]">Preferred Date</span>
+                  <input
+                    type="date"
+                    required
+                    value={preferredDate}
+                    onChange={(e) => setPreferredDate(e.target.value)}
+                    className="w-full min-h-[44px] rounded-xl bg-[#F4F7FC] border border-[#DCE4F2] px-3.5 text-sm font-mono-num text-[#0B1F3A]"
+                  />
+                </label>
+              </div>
 
               <label className="space-y-1.5 block">
                 <span className="text-xs font-medium text-[#4A5F7D]">Health Notes or Questions</span>
@@ -567,9 +751,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
               <button
                 type="submit"
-                className="min-h-[48px] px-6 rounded-xl bg-[#0B1F3A] hover:bg-[#14325C] text-white text-sm font-semibold transition-colors"
+                disabled={leadSubmitting}
+                className="min-h-[48px] px-6 rounded-xl bg-[#0B1F3A] hover:bg-[#14325C] disabled:opacity-60 text-white text-sm font-semibold transition-colors"
               >
-                Submit Health Intake
+                {!isSignedIn || !isEmailVerified
+                  ? 'Sign In to Book Consultation'
+                  : leadSubmitting
+                  ? 'Saving Request...'
+                  : 'Submit Consultation Request'}
               </button>
             </form>
           )}

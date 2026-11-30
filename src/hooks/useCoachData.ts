@@ -13,28 +13,55 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import {
+  ADMIN_BOOTSTRAP_EMAIL,
   auth,
   buildFirestoreErrorInfo,
   db,
   handleFirestoreError,
   OperationType,
+  refreshCurrentUser,
 } from '../lib/firebase';
 import { OFFICIAL_CHALLENGES } from '../data/coachingPlans';
 import {
+  AccountStatus,
+  AdminUserDirectoryItem,
+  AuthProviderType,
   BLUEPRINT_LIMITS,
   Challenge,
   ChallengeCheer,
   ChallengeParticipant,
+  ConsultationRequest,
+  ConsultationStatus,
   DailyLog,
   GoalTrack,
   MealLog,
   MealSlot,
+  PaymentMethodType,
   PhotoAngle,
   ProgressPhoto,
+  SiteSettings,
+  SubscriptionRecord,
+  SubscriptionRecordStatus,
+  SubscriptionStatus,
+  UserPrivateInfo,
   UserProfile,
 } from '../types/coach';
+
+export const DEFAULT_SITE_SETTINGS: SiteSettings = {
+  id: 'config',
+  monthlyPriceNgn: 20000,
+  planTitle: 'Coach Wendy All-Access Monthly',
+  heroHeadline: 'Clinical clarity for weight loss, strength, and everyday health.',
+  announcementText:
+    'Monthly All-Access Plan (₦20,000/mo) covers 1-on-1 Consultation, Meal Planning, Daily Workouts & Open Community Challenges.',
+  showAnnouncement: true,
+  consultationBookingOpen: true,
+  communityOpen: true,
+  requireSubscriptionForPremium: false,
+};
 
 export function getTodayDateId(): string {
   const now = new Date();
@@ -42,6 +69,16 @@ export function getTodayDateId(): string {
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+export function addDaysDateId(baseDateId: string, days: number): string {
+  const [y, m, d] = baseDateId.split('-').map(Number);
+  const dt = new Date(y, (m || 1) - 1, d || 1);
+  dt.setDate(dt.getDate() + days);
+  const yy = dt.getFullYear();
+  const mm = String(dt.getMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
 }
 
 export function getLast7Days(): { dateId: string; dayShort: string; dayNum: string }[] {
@@ -87,12 +124,23 @@ function getTimestampMillis(ts: unknown): number {
   ) {
     return (ts as { toMillis: () => number }).toMillis();
   }
-  return Date.now();
+  return 0;
+}
+
+function detectAuthProvider(user: User): AuthProviderType {
+  const usesPassword = user.providerData?.some((p) => p.providerId === 'password');
+  const usesGoogle = user.providerData?.some((p) => p.providerId === 'google.com');
+  if (usesGoogle) return 'google';
+  if (usesPassword) return 'password';
+  return 'google';
 }
 
 export function useCoachData(selectedDateId: string) {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [hasAdminDoc, setHasAdminDoc] = useState(false);
+
+  const [siteSettings, setSiteSettings] = useState<SiteSettings>(DEFAULT_SITE_SETTINGS);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [dailyLogsByDate, setDailyLogsByDate] = useState<Record<string, DailyLog>>({});
   const [mealLogs, setMealLogs] = useState<MealLog[]>([]);
@@ -101,12 +149,29 @@ export function useCoachData(selectedDateId: string) {
   const [activeChallengeId, setActiveChallengeId] = useState<string>(OFFICIAL_CHALLENGES[0].id);
   const [participants, setParticipants] = useState<ChallengeParticipant[]>([]);
   const [cheers, setCheers] = useState<ChallengeCheer[]>([]);
+  const [mySubscriptions, setMySubscriptions] = useState<SubscriptionRecord[]>([]);
+  const [myConsultations, setMyConsultations] = useState<ConsultationRequest[]>([]);
+
+  // Admin Portal state
+  const [adminUsers, setAdminUsers] = useState<AdminUserDirectoryItem[]>([]);
+  const [adminSubscriptions, setAdminSubscriptions] = useState<SubscriptionRecord[]>([]);
+  const [adminConsultations, setAdminConsultations] = useState<ConsultationRequest[]>([]);
+  const [adminChallenges, setAdminChallenges] = useState<Challenge[]>([]);
+
   const [hasPendingSync, setHasPendingSync] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
 
   const activeChallengeIdRef = useRef(activeChallengeId);
   activeChallengeIdRef.current = activeChallengeId;
+  const recordedLoginSessionRef = useRef<string | null>(null);
+
+  const isEmailVerified = Boolean(user?.emailVerified);
+  const isAdmin = Boolean(
+    user &&
+      isEmailVerified &&
+      (user.email?.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL || hasAdminDoc)
+  );
 
   const recordSyncState = useCallback((pendingWrites: boolean) => {
     setHasPendingSync(pendingWrites);
@@ -132,6 +197,8 @@ export function useCoachData(selectedDateId: string) {
       setAuthReady(true);
       setSyncError(null);
       if (!currentUser) {
+        recordedLoginSessionRef.current = null;
+        setHasAdminDoc(false);
         setProfile(null);
         setDailyLogsByDate({});
         setMealLogs([]);
@@ -139,6 +206,12 @@ export function useCoachData(selectedDateId: string) {
         setChallenges([]);
         setParticipants([]);
         setCheers([]);
+        setMySubscriptions([]);
+        setMyConsultations([]);
+        setAdminUsers([]);
+        setAdminSubscriptions([]);
+        setAdminConsultations([]);
+        setAdminChallenges([]);
         setHasPendingSync(false);
         setLastSyncedAt(null);
       }
@@ -146,11 +219,64 @@ export function useCoachData(selectedDateId: string) {
     return () => unsub();
   }, []);
 
-  // Bootstrap user profile & official challenges on sign-in
+  const refreshVerificationStatus = useCallback(async () => {
+    const refreshed = await refreshCurrentUser();
+    if (refreshed) {
+      // Clone-free state refresh so React re-evaluates emailVerified immediately
+      setUser(auth.currentUser ? ({ ...auth.currentUser } as User) : null);
+      if (auth.currentUser) {
+        setUser(auth.currentUser);
+      }
+    }
+    return Boolean(auth.currentUser?.emailVerified);
+  }, []);
+
+  // Public site settings listener (available to visitors & signed-in clients)
   useEffect(() => {
-    if (!authReady || !user) return;
+    const unsubSettings = onSnapshot(
+      doc(db, 'siteSettings', 'config'),
+      (snap) => {
+        if (snap.exists()) {
+          setSiteSettings({
+            ...DEFAULT_SITE_SETTINGS,
+            ...(snap.data() as Partial<SiteSettings>),
+          });
+        } else {
+          setSiteSettings(DEFAULT_SITE_SETTINGS);
+        }
+      },
+      (err) => {
+        console.warn('Site settings listener notice:', err.message);
+      }
+    );
+    return () => unsubSettings();
+  }, []);
+
+  // Check /admins/{uid} marker when verified
+  useEffect(() => {
+    if (!authReady || !user || !isEmailVerified) {
+      setHasAdminDoc(false);
+      return;
+    }
+    let active = true;
+    getDoc(doc(db, 'admins', user.uid))
+      .then((snap) => {
+        if (active) setHasAdminDoc(snap.exists());
+      })
+      .catch(() => {
+        if (active) setHasAdminDoc(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [authReady, isEmailVerified, user]);
+
+  // Bootstrap user profile, lastLoginAt tracking, siteSettings seed (if admin), and official challenges
+  useEffect(() => {
+    if (!authReady || !user || !isEmailVerified) return;
 
     const uid = user.uid;
+    const provider = detectAuthProvider(user);
 
     const ensureUserDocs = async () => {
       const userRef = doc(db, 'users', uid);
@@ -173,6 +299,13 @@ export function useCoachData(selectedDateId: string) {
             notificationsEnabled: false,
             reminderMorningTime: '07:30',
             reminderEveningTime: '19:30',
+            subscriptionPlan: 'free',
+            subscriptionStatus: 'inactive',
+            subscriptionAmountNgn: 20000,
+            subscriptionExpiresAt: '',
+            accountStatus: 'active',
+            authProvider: provider,
+            lastLoginAt: serverTimestamp(),
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -183,9 +316,61 @@ export function useCoachData(selectedDateId: string) {
             startingWeightKg: 68.0,
             updatedAt: serverTimestamp(),
           });
+          recordedLoginSessionRef.current = uid;
+        } else {
+          const data = snap.data() as Partial<UserProfile>;
+          if (!('subscriptionPlan' in data)) {
+            // One-time safe migration for pre-existing user records
+            await updateDoc(userRef, {
+              subscriptionPlan: 'free',
+              subscriptionStatus: 'inactive',
+              subscriptionAmountNgn: 20000,
+              subscriptionExpiresAt: '',
+              accountStatus: 'active',
+              authProvider: provider,
+              lastLoginAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            recordedLoginSessionRef.current = uid;
+          } else if (recordedLoginSessionRef.current !== uid) {
+            await updateDoc(userRef, {
+              authProvider: provider,
+              lastLoginAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            recordedLoginSessionRef.current = uid;
+          }
+
+          // Ensure private email doc exists & matches latest verified email
+          const privRef = doc(db, 'users', uid, 'private', 'info');
+          const privSnap = await getDoc(privRef);
+          if (!privSnap.exists()) {
+            await setDoc(privRef, {
+              uid,
+              email: (user.email || '').slice(0, 120),
+              startingWeightKg: 68.0,
+              updatedAt: serverTimestamp(),
+            });
+          }
         }
       } catch (err) {
         reportListenerError(err, OperationType.WRITE, `users/${uid}`);
+      }
+    };
+
+    const seedAdminConfig = async () => {
+      if (user.email?.toLowerCase() !== ADMIN_BOOTSTRAP_EMAIL) return;
+      try {
+        const cfgRef = doc(db, 'siteSettings', 'config');
+        const cfgSnap = await getDoc(cfgRef);
+        if (!cfgSnap.exists()) {
+          await setDoc(cfgRef, {
+            ...DEFAULT_SITE_SETTINGS,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        reportListenerError(err, OperationType.WRITE, 'siteSettings/config');
       }
     };
 
@@ -215,12 +400,13 @@ export function useCoachData(selectedDateId: string) {
     };
 
     void ensureUserDocs();
+    void seedAdminConfig();
     void seedOfficialChallenges();
-  }, [authReady, reportListenerError, user]);
+  }, [authReady, isEmailVerified, reportListenerError, user]);
 
-  // Real-time listeners for user data and challenges (never torn down on activeChallengeId change)
+  // Real-time listeners for user data and challenges (verified users only)
   useEffect(() => {
-    if (!authReady || !user) return;
+    if (!authReady || !user || !isEmailVerified) return;
     const uid = user.uid;
 
     const unsubProfile = onSnapshot(
@@ -314,18 +500,113 @@ export function useCoachData(selectedDateId: string) {
       (err) => reportListenerError(err, OperationType.LIST, 'challenges')
     );
 
+    const mySubQuery = query(collection(db, 'subscriptions'), where('uid', '==', uid));
+    const unsubMySubs = onSnapshot(
+      mySubQuery,
+      (snap) => {
+        const rows = snap.docs.map((d) => d.data() as SubscriptionRecord);
+        rows.sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
+        setMySubscriptions(rows);
+      },
+      (err) => reportListenerError(err, OperationType.LIST, 'subscriptions')
+    );
+
+    const myConsultQuery = query(collection(db, 'consultations'), where('uid', '==', uid));
+    const unsubMyConsults = onSnapshot(
+      myConsultQuery,
+      (snap) => {
+        const rows = snap.docs.map((d) => d.data() as ConsultationRequest);
+        rows.sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
+        setMyConsultations(rows);
+      },
+      (err) => reportListenerError(err, OperationType.LIST, 'consultations')
+    );
+
     return () => {
       unsubProfile();
       unsubDaily();
       unsubMeals();
       unsubPhotos();
       unsubChallenges();
+      unsubMySubs();
+      unsubMyConsults();
     };
-  }, [authReady, recordSyncState, reportListenerError, user]);
+  }, [authReady, isEmailVerified, recordSyncState, reportListenerError, user]);
+
+  // Admin-only real-time listeners (all registered users + emails, all subscriptions, consultations, challenges)
+  useEffect(() => {
+    if (!authReady || !user || !isAdmin) return;
+
+    const unsubAllUsers = onSnapshot(
+      collection(db, 'users'),
+      async (snap) => {
+        const profiles = snap.docs.map((d) => d.data() as UserProfile);
+        profiles.sort((a, b) => getTimestampMillis(b.lastLoginAt) - getTimestampMillis(a.lastLoginAt));
+
+        const items = await Promise.all(
+          profiles.map(async (p) => {
+            try {
+              const privSnap = await getDoc(doc(db, 'users', p.uid, 'private', 'info'));
+              if (privSnap.exists()) {
+                const priv = privSnap.data() as UserPrivateInfo;
+                return {
+                  profile: p,
+                  email: priv.email || '',
+                  startingWeightKg: priv.startingWeightKg,
+                };
+              }
+            } catch {
+              // Ignore single private doc read errors
+            }
+            return { profile: p, email: '' };
+          })
+        );
+        setAdminUsers(items);
+      },
+      (err) => reportListenerError(err, OperationType.LIST, 'users')
+    );
+
+    const unsubAllSubs = onSnapshot(
+      collection(db, 'subscriptions'),
+      (snap) => {
+        const rows = snap.docs.map((d) => d.data() as SubscriptionRecord);
+        rows.sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
+        setAdminSubscriptions(rows);
+      },
+      (err) => reportListenerError(err, OperationType.LIST, 'subscriptions')
+    );
+
+    const unsubAllConsults = onSnapshot(
+      collection(db, 'consultations'),
+      (snap) => {
+        const rows = snap.docs.map((d) => d.data() as ConsultationRequest);
+        rows.sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
+        setAdminConsultations(rows);
+      },
+      (err) => reportListenerError(err, OperationType.LIST, 'consultations')
+    );
+
+    const unsubAllChallenges = onSnapshot(
+      collection(db, 'challenges'),
+      (snap) => {
+        const rows = snap.docs.map((d) => d.data() as Challenge);
+        rows.sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
+        setAdminChallenges(rows);
+      },
+      (err) => reportListenerError(err, OperationType.LIST, 'challenges')
+    );
+
+    return () => {
+      unsubAllUsers();
+      unsubAllSubs();
+      unsubAllConsults();
+      unsubAllChallenges();
+    };
+  }, [authReady, isAdmin, reportListenerError, user]);
 
   // Real-time listeners for active challenge leaderboard & cheers
   useEffect(() => {
-    if (!authReady || !user || !activeChallengeId) return;
+    if (!authReady || !user || !isEmailVerified || !activeChallengeId) return;
 
     const pQuery = query(
       collection(db, 'challenges', activeChallengeId, 'participants'),
@@ -379,15 +660,21 @@ export function useCoachData(selectedDateId: string) {
       unsubParticipants();
       unsubCheers();
     };
-  }, [activeChallengeId, authReady, recordSyncState, reportListenerError, user]);
+  }, [activeChallengeId, authReady, isEmailVerified, recordSyncState, reportListenerError, user]);
 
   const currentDailyLog: DailyLog = user
     ? dailyLogsByDate[selectedDateId] ?? createEmptyDailyLog(user.uid, selectedDateId)
     : createEmptyDailyLog('guest', selectedDateId);
 
+  const hasActiveMembership = Boolean(
+    isAdmin ||
+      (profile?.subscriptionStatus === 'active' &&
+        (!profile.subscriptionExpiresAt || profile.subscriptionExpiresAt >= getTodayDateId()))
+  );
+
   const saveDailyLog = useCallback(
     async (dateId: string, patch: Partial<Omit<DailyLog, 'uid' | 'dateId' | 'updatedAt'>>) => {
-      if (!user) return;
+      if (!user || !isEmailVerified) return;
       const uid = user.uid;
       const existing = dailyLogsByDate[dateId];
       const base = existing ?? createEmptyDailyLog(uid, dateId);
@@ -422,7 +709,7 @@ export function useCoachData(selectedDateId: string) {
         handleFirestoreError(err, existing ? OperationType.UPDATE : OperationType.CREATE, path);
       }
     },
-    [dailyLogsByDate, user]
+    [dailyLogsByDate, isEmailVerified, user]
   );
 
   const updateProfileSettings = useCallback(
@@ -440,7 +727,7 @@ export function useCoachData(selectedDateId: string) {
         reminderEveningTime: string;
       }>
     ) => {
-      if (!user) return;
+      if (!user || !isEmailVerified) return;
       const uid = user.uid;
       const userRef = doc(db, 'users', uid);
 
@@ -462,6 +749,13 @@ export function useCoachData(selectedDateId: string) {
             notificationsEnabled: patch.notificationsEnabled ?? false,
             reminderMorningTime: patch.reminderMorningTime ?? '07:30',
             reminderEveningTime: patch.reminderEveningTime ?? '19:30',
+            subscriptionPlan: 'free',
+            subscriptionStatus: 'inactive',
+            subscriptionAmountNgn: 20000,
+            subscriptionExpiresAt: '',
+            accountStatus: 'active',
+            authProvider: detectAuthProvider(user),
+            lastLoginAt: serverTimestamp(),
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -509,7 +803,285 @@ export function useCoachData(selectedDateId: string) {
         handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
       }
     },
-    [profile, user]
+    [isEmailVerified, profile, user]
+  );
+
+  const requestMonthlySubscription = useCallback(
+    async (paymentMethod: PaymentMethodType, paymentReference: string) => {
+      if (!user || !isEmailVerified) return;
+      const uid = user.uid;
+      const id = `sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const today = getTodayDateId();
+      const endDate = addDaysDateId(today, 30);
+      const displayName =
+        (profile?.displayName || user.displayName || user.email?.split('@')[0] || 'Wendy Client')
+          .trim()
+          .slice(0, BLUEPRINT_LIMITS.DISPLAY_NAME_MAX) || 'Wendy Client';
+
+      const payload: SubscriptionRecord = {
+        id,
+        uid,
+        displayName,
+        planName: siteSettings.planTitle.slice(0, BLUEPRINT_LIMITS.PLAN_NAME_MAX),
+        amountNgn: siteSettings.monthlyPriceNgn || 20000,
+        paymentMethod,
+        paymentReference: paymentReference.trim().slice(0, BLUEPRINT_LIMITS.PAYMENT_REF_MAX),
+        status: 'pending',
+        periodStartDate: today,
+        periodEndDate: endDate,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      try {
+        await setDoc(doc(db, 'subscriptions', id), payload);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `subscriptions/${id}`);
+      }
+    },
+    [isEmailVerified, profile?.displayName, siteSettings.monthlyPriceNgn, siteSettings.planTitle, user]
+  );
+
+  const submitConsultationRequest = useCallback(
+    async (input: {
+      fullName: string;
+      email: string;
+      goalTrack: GoalTrack;
+      preferredDate: string;
+      notes: string;
+    }) => {
+      if (!user || !isEmailVerified) return;
+      const uid = user.uid;
+      const id = `con-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const safeDate = BLUEPRINT_LIMITS.DATE_REGEX.test(input.preferredDate)
+        ? input.preferredDate
+        : getTodayDateId();
+
+      const payload: ConsultationRequest = {
+        id,
+        uid,
+        fullName: input.fullName.trim().slice(0, BLUEPRINT_LIMITS.DISPLAY_NAME_MAX) || 'Client',
+        email: (input.email.trim() || user.email || 'client@coachwendy.app').slice(0, 120),
+        goalTrack: input.goalTrack,
+        preferredDate: safeDate,
+        notes: input.notes.trim().slice(0, BLUEPRINT_LIMITS.CONSULTATION_NOTES_MAX),
+        status: 'new',
+        coachNotes: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      try {
+        await setDoc(doc(db, 'consultations', id), payload);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `consultations/${id}`);
+      }
+    },
+    [isEmailVerified, user]
+  );
+
+  // Admin Portal operations
+  const adminUpdateSiteSettings = useCallback(
+    async (patch: Partial<Omit<SiteSettings, 'id' | 'updatedAt'>>) => {
+      if (!isAdmin) return;
+      const next: SiteSettings = {
+        ...siteSettings,
+        ...patch,
+        id: 'config',
+        monthlyPriceNgn: Math.min(1000000, Math.max(0, Math.round(Number(patch.monthlyPriceNgn ?? siteSettings.monthlyPriceNgn)))),
+        planTitle: String(patch.planTitle ?? siteSettings.planTitle)
+          .trim()
+          .slice(0, BLUEPRINT_LIMITS.PLAN_NAME_MAX) || DEFAULT_SITE_SETTINGS.planTitle,
+        heroHeadline: String(patch.heroHeadline ?? siteSettings.heroHeadline)
+          .trim()
+          .slice(0, BLUEPRINT_LIMITS.HERO_HEADLINE_MAX) || DEFAULT_SITE_SETTINGS.heroHeadline,
+        announcementText: String(patch.announcementText ?? siteSettings.announcementText)
+          .trim()
+          .slice(0, BLUEPRINT_LIMITS.ANNOUNCEMENT_MAX),
+      };
+      try {
+        await setDoc(doc(db, 'siteSettings', 'config'), {
+          ...next,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, 'siteSettings/config');
+      }
+    },
+    [isAdmin, siteSettings]
+  );
+
+  const adminActivateUserSubscription = useCallback(
+    async (
+      targetUid: string,
+      targetDisplayName: string,
+      existingSubId?: string,
+      durationDays = 30
+    ) => {
+      if (!isAdmin) return;
+      const today = getTodayDateId();
+      const expiresAt = addDaysDateId(today, durationDays);
+      const batch = writeBatch(db);
+
+      batch.update(doc(db, 'users', targetUid), {
+        subscriptionPlan: 'monthly-20000',
+        subscriptionStatus: 'active',
+        subscriptionAmountNgn: siteSettings.monthlyPriceNgn || 20000,
+        subscriptionExpiresAt: expiresAt,
+        updatedAt: serverTimestamp(),
+      });
+
+      if (existingSubId) {
+        batch.update(doc(db, 'subscriptions', existingSubId), {
+          status: 'active',
+          periodStartDate: today,
+          periodEndDate: expiresAt,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        const subId = `sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        batch.set(doc(db, 'subscriptions', subId), {
+          id: subId,
+          uid: targetUid,
+          displayName: targetDisplayName.slice(0, BLUEPRINT_LIMITS.DISPLAY_NAME_MAX) || 'Client',
+          planName: siteSettings.planTitle.slice(0, BLUEPRINT_LIMITS.PLAN_NAME_MAX),
+          amountNgn: siteSettings.monthlyPriceNgn || 20000,
+          paymentMethod: 'coach-grant',
+          paymentReference: 'Admin Activated',
+          status: 'active',
+          periodStartDate: today,
+          periodEndDate: expiresAt,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      try {
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `users/${targetUid}`);
+      }
+    },
+    [isAdmin, siteSettings.monthlyPriceNgn, siteSettings.planTitle]
+  );
+
+  const adminUpdateUserControl = useCallback(
+    async (
+      targetUid: string,
+      patch: Partial<{
+        accountStatus: AccountStatus;
+        subscriptionStatus: SubscriptionStatus;
+        goalTrack: GoalTrack;
+        dailyCalorieGoal: number;
+        dailyStepsGoal: number;
+      }>
+    ) => {
+      if (!isAdmin) return;
+      const updatePayload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+      if (patch.accountStatus !== undefined) updatePayload.accountStatus = patch.accountStatus;
+      if (patch.subscriptionStatus !== undefined) {
+        updatePayload.subscriptionStatus = patch.subscriptionStatus;
+        if (patch.subscriptionStatus === 'inactive' || patch.subscriptionStatus === 'expired') {
+          updatePayload.subscriptionPlan = 'free';
+        }
+      }
+      if (patch.goalTrack !== undefined) updatePayload.goalTrack = patch.goalTrack;
+      if (patch.dailyCalorieGoal !== undefined) {
+        updatePayload.dailyCalorieGoal = Math.min(6000, Math.max(1000, Math.round(patch.dailyCalorieGoal)));
+      }
+      if (patch.dailyStepsGoal !== undefined) {
+        updatePayload.dailyStepsGoal = Math.min(50000, Math.max(1000, Math.round(patch.dailyStepsGoal)));
+      }
+
+      try {
+        await updateDoc(doc(db, 'users', targetUid), updatePayload);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${targetUid}`);
+      }
+    },
+    [isAdmin]
+  );
+
+  const adminUpdateSubscriptionStatus = useCallback(
+    async (subId: string, targetUid: string, status: SubscriptionRecordStatus) => {
+      if (!isAdmin) return;
+      const today = getTodayDateId();
+      const expiresAt = addDaysDateId(today, 30);
+      const batch = writeBatch(db);
+
+      const subPatch: Record<string, unknown> = {
+        status,
+        updatedAt: serverTimestamp(),
+      };
+      if (status === 'active') {
+        subPatch.periodStartDate = today;
+        subPatch.periodEndDate = expiresAt;
+      }
+      batch.update(doc(db, 'subscriptions', subId), subPatch);
+
+      const userStatus: SubscriptionStatus =
+        status === 'active'
+          ? 'active'
+          : status === 'pending'
+          ? 'pending'
+          : status === 'expired'
+          ? 'expired'
+          : 'inactive';
+
+      batch.update(doc(db, 'users', targetUid), {
+        subscriptionPlan: status === 'active' ? 'monthly-20000' : 'free',
+        subscriptionStatus: userStatus,
+        ...(status === 'active' ? { subscriptionExpiresAt: expiresAt } : { subscriptionExpiresAt: '' }),
+        updatedAt: serverTimestamp(),
+      });
+
+      try {
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `subscriptions/${subId}`);
+      }
+    },
+    [isAdmin]
+  );
+
+  const adminUpdateConsultation = useCallback(
+    async (consultationId: string, status: ConsultationStatus, coachNotes: string) => {
+      if (!isAdmin) return;
+      try {
+        await updateDoc(doc(db, 'consultations', consultationId), {
+          status,
+          coachNotes: coachNotes.trim().slice(0, BLUEPRINT_LIMITS.CONSULTATION_NOTES_MAX),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `consultations/${consultationId}`);
+      }
+    },
+    [isAdmin]
+  );
+
+  const adminToggleChallengeActive = useCallback(
+    async (challengeId: string, isActive: boolean) => {
+      if (!isAdmin) return;
+      try {
+        await updateDoc(doc(db, 'challenges', challengeId), { isActive });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `challenges/${challengeId}`);
+      }
+    },
+    [isAdmin]
+  );
+
+  const adminDeleteChallenge = useCallback(
+    async (challengeId: string) => {
+      if (!isAdmin) return;
+      try {
+        await deleteDoc(doc(db, 'challenges', challengeId));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `challenges/${challengeId}`);
+      }
+    },
+    [isAdmin]
   );
 
   const addMealLog = useCallback(
@@ -524,7 +1096,7 @@ export function useCoachData(selectedDateId: string) {
       notes: string;
       photoDataUrl?: string;
     }) => {
-      if (!user) return;
+      if (!user || !isEmailVerified) return;
       const uid = user.uid;
       const path = `users/${uid}/mealLogs`;
       try {
@@ -545,12 +1117,12 @@ export function useCoachData(selectedDateId: string) {
         handleFirestoreError(err, OperationType.CREATE, path);
       }
     },
-    [user]
+    [isEmailVerified, user]
   );
 
   const deleteMealLog = useCallback(
     async (logId: string) => {
-      if (!user) return;
+      if (!user || !isEmailVerified) return;
       const path = `users/${user.uid}/mealLogs/${logId}`;
       try {
         await deleteDoc(doc(db, 'users', user.uid, 'mealLogs', logId));
@@ -558,7 +1130,7 @@ export function useCoachData(selectedDateId: string) {
         handleFirestoreError(err, OperationType.DELETE, path);
       }
     },
-    [user]
+    [isEmailVerified, user]
   );
 
   const addProgressPhoto = useCallback(
@@ -569,7 +1141,7 @@ export function useCoachData(selectedDateId: string) {
       caption: string;
       imageDataUrl: string;
     }) => {
-      if (!user) return;
+      if (!user || !isEmailVerified) return;
       const uid = user.uid;
       const path = `users/${uid}/progressPhotos`;
       try {
@@ -586,12 +1158,12 @@ export function useCoachData(selectedDateId: string) {
         handleFirestoreError(err, OperationType.CREATE, path);
       }
     },
-    [user]
+    [isEmailVerified, user]
   );
 
   const deleteProgressPhoto = useCallback(
     async (photoId: string) => {
-      if (!user) return;
+      if (!user || !isEmailVerified) return;
       const path = `users/${user.uid}/progressPhotos/${photoId}`;
       try {
         await deleteDoc(doc(db, 'users', user.uid, 'progressPhotos', photoId));
@@ -599,12 +1171,12 @@ export function useCoachData(selectedDateId: string) {
         handleFirestoreError(err, OperationType.DELETE, path);
       }
     },
-    [user]
+    [isEmailVerified, user]
   );
 
   const joinChallenge = useCallback(
     async (challengeId: string) => {
-      if (!user) return;
+      if (!user || !isEmailVerified) return;
       const uid = user.uid;
       const path = `challenges/${challengeId}/participants/${uid}`;
       const displayName = (profile?.displayName || user.displayName || 'Client')
@@ -627,12 +1199,12 @@ export function useCoachData(selectedDateId: string) {
         handleFirestoreError(err, OperationType.CREATE, path);
       }
     },
-    [profile?.displayName, user]
+    [isEmailVerified, profile?.displayName, user]
   );
 
   const checkInChallenge = useCallback(
     async (challengeId: string, progressDelta: number, pointsDelta: number) => {
-      if (!user) return;
+      if (!user || !isEmailVerified) return;
       const uid = user.uid;
       const existing = participants.find((p) => p.uid === uid && p.challengeId === challengeId);
       if (!existing) {
@@ -655,12 +1227,12 @@ export function useCoachData(selectedDateId: string) {
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [joinChallenge, participants, user]
+    [isEmailVerified, joinChallenge, participants, user]
   );
 
   const cheerParticipant = useCallback(
     async (challengeId: string, targetUid: string) => {
-      if (!user || targetUid === user.uid) return;
+      if (!user || !isEmailVerified || targetUid === user.uid) return;
       const path = `challenges/${challengeId}/participants/${targetUid}`;
       try {
         await updateDoc(doc(db, 'challenges', challengeId, 'participants', targetUid), {
@@ -671,12 +1243,12 @@ export function useCoachData(selectedDateId: string) {
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [user]
+    [isEmailVerified, user]
   );
 
   const postCheerMessage = useCallback(
     async (challengeId: string, message: string) => {
-      if (!user) return;
+      if (!user || !isEmailVerified) return;
       const trimmed = message.trim().slice(0, BLUEPRINT_LIMITS.CHEER_MSG_MAX);
       if (!trimmed) return;
       const authorName = (profile?.displayName || user.displayName || 'Client')
@@ -695,7 +1267,7 @@ export function useCoachData(selectedDateId: string) {
         handleFirestoreError(err, OperationType.CREATE, path);
       }
     },
-    [profile?.displayName, user]
+    [isEmailVerified, profile?.displayName, user]
   );
 
   const createCustomChallenge = useCallback(
@@ -707,7 +1279,7 @@ export function useCoachData(selectedDateId: string) {
       unit: string;
       durationDays: number;
     }) => {
-      if (!user) return;
+      if (!user || !isEmailVerified) return;
       const id = `cw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const path = `challenges/${id}`;
       try {
@@ -730,12 +1302,16 @@ export function useCoachData(selectedDateId: string) {
         handleFirestoreError(err, OperationType.CREATE, path);
       }
     },
-    [user]
+    [isEmailVerified, user]
   );
 
   return {
     user,
     authReady,
+    isEmailVerified,
+    isAdmin,
+    hasActiveMembership,
+    siteSettings,
     profile,
     dailyLogsByDate,
     currentDailyLog,
@@ -746,12 +1322,28 @@ export function useCoachData(selectedDateId: string) {
     setActiveChallengeId,
     participants,
     cheers,
+    mySubscriptions,
+    myConsultations,
+    adminUsers,
+    adminSubscriptions,
+    adminConsultations,
+    adminChallenges,
     hasPendingSync,
     lastSyncedAt,
     syncError,
     clearSyncError: () => setSyncError(null),
+    refreshVerificationStatus,
     saveDailyLog,
     updateProfileSettings,
+    requestMonthlySubscription,
+    submitConsultationRequest,
+    adminUpdateSiteSettings,
+    adminActivateUserSubscription,
+    adminUpdateUserControl,
+    adminUpdateSubscriptionStatus,
+    adminUpdateConsultation,
+    adminToggleChallengeActive,
+    adminDeleteChallenge,
     addMealLog,
     deleteMealLog,
     addProgressPhoto,

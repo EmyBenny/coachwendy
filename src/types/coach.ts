@@ -1,8 +1,15 @@
 export type GoalTrack = 'weight-loss' | 'keep-fit' | 'healthy-eating';
 export type MealSlot = 'breakfast' | 'lunch' | 'dinner' | 'snack';
 export type PhotoAngle = 'front' | 'side' | 'back';
-export type AppTab = 'home' | 'today' | 'plans' | 'vault' | 'community';
+export type AppTab = 'home' | 'today' | 'plans' | 'vault' | 'community' | 'admin';
 export type PlansSubTab = 'meals' | 'train';
+export type SubscriptionPlan = 'free' | 'monthly-20000';
+export type SubscriptionStatus = 'inactive' | 'pending' | 'active' | 'expired';
+export type SubscriptionRecordStatus = 'pending' | 'active' | 'expired' | 'cancelled';
+export type AccountStatus = 'active' | 'suspended';
+export type AuthProviderType = 'google' | 'password';
+export type PaymentMethodType = 'bank-transfer' | 'card-checkout' | 'coach-grant';
+export type ConsultationStatus = 'new' | 'scheduled' | 'completed';
 
 export const BLUEPRINT_LIMITS = {
   ID_REGEX: /^[a-zA-Z0-9_-]+$/,
@@ -19,6 +26,11 @@ export const BLUEPRINT_LIMITS = {
   CHALLENGE_TITLE_MAX: 100,
   CHALLENGE_DESC_MAX: 400,
   CHEER_MSG_MAX: 240,
+  PLAN_NAME_MAX: 80,
+  HERO_HEADLINE_MAX: 160,
+  ANNOUNCEMENT_MAX: 240,
+  PAYMENT_REF_MAX: 120,
+  CONSULTATION_NOTES_MAX: 500,
 } as const;
 
 export interface UserProfile {
@@ -33,6 +45,13 @@ export interface UserProfile {
   notificationsEnabled: boolean;
   reminderMorningTime: string;
   reminderEveningTime: string;
+  subscriptionPlan: SubscriptionPlan;
+  subscriptionStatus: SubscriptionStatus;
+  subscriptionAmountNgn: number;
+  subscriptionExpiresAt: string;
+  accountStatus: AccountStatus;
+  authProvider: AuthProviderType;
+  lastLoginAt?: unknown;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -41,6 +60,54 @@ export interface UserPrivateInfo {
   uid: string;
   email: string;
   startingWeightKg: number;
+  updatedAt?: unknown;
+}
+
+export interface AdminUserDirectoryItem {
+  profile: UserProfile;
+  email: string;
+  startingWeightKg?: number;
+}
+
+export interface SiteSettings {
+  id: string;
+  monthlyPriceNgn: number;
+  planTitle: string;
+  heroHeadline: string;
+  announcementText: string;
+  showAnnouncement: boolean;
+  consultationBookingOpen: boolean;
+  communityOpen: boolean;
+  requireSubscriptionForPremium: boolean;
+  updatedAt?: unknown;
+}
+
+export interface SubscriptionRecord {
+  id: string;
+  uid: string;
+  displayName: string;
+  planName: string;
+  amountNgn: number;
+  paymentMethod: PaymentMethodType;
+  paymentReference: string;
+  status: SubscriptionRecordStatus;
+  periodStartDate: string;
+  periodEndDate: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface ConsultationRequest {
+  id: string;
+  uid: string;
+  fullName: string;
+  email: string;
+  goalTrack: GoalTrack;
+  preferredDate: string;
+  notes: string;
+  status: ConsultationStatus;
+  coachNotes: string;
+  createdAt?: unknown;
   updatedAt?: unknown;
 }
 

@@ -23,6 +23,10 @@ service cloud.firestore {
       return d is string && d.size() == 10 && d.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
     }
 
+    function isValidOptionalDateId(d) {
+      return d is string && (d == '' || (d.size() == 10 && d.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')));
+    }
+
     function isValidTimeStr(t) {
       return t is string && t.size() == 5 && t.matches('^[0-2][0-9]:[0-5][0-9]$');
     }
@@ -39,8 +43,14 @@ service cloud.firestore {
       return isVerifiedUser() && request.auth.uid == userId;
     }
 
-    function isAdmin() {
+    function isAdminEmail() {
       return isVerifiedUser() && request.auth.token.email == 'uzorbenny51@gmail.com';
+    }
+
+    function isAdmin() {
+      return isAdminEmail() || (
+        isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
     }
 
     // Entity validation blueprints
@@ -50,14 +60,18 @@ service cloud.firestore {
           'dailyCalorieGoal', 'dailyStepsGoal', 'dailyWaterMlGoal',
           'wearableDeviceName', 'notificationsEnabled',
           'reminderMorningTime', 'reminderEveningTime',
-          'createdAt', 'updatedAt'
+          'subscriptionPlan', 'subscriptionStatus', 'subscriptionAmountNgn',
+          'subscriptionExpiresAt', 'accountStatus', 'authProvider',
+          'lastLoginAt', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
           'uid', 'displayName', 'goalTrack', 'targetWeightKg',
           'dailyCalorieGoal', 'dailyStepsGoal', 'dailyWaterMlGoal',
           'wearableDeviceName', 'notificationsEnabled',
           'reminderMorningTime', 'reminderEveningTime',
-          'createdAt', 'updatedAt'
+          'subscriptionPlan', 'subscriptionStatus', 'subscriptionAmountNgn',
+          'subscriptionExpiresAt', 'accountStatus', 'authProvider',
+          'lastLoginAt', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid) && data.uid == userId
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
@@ -70,6 +84,13 @@ service cloud.firestore {
         && data.notificationsEnabled is bool
         && isValidTimeStr(data.reminderMorningTime)
         && isValidTimeStr(data.reminderEveningTime)
+        && data.subscriptionPlan in ['free', 'monthly-20000']
+        && data.subscriptionStatus in ['inactive', 'pending', 'active', 'expired']
+        && data.subscriptionAmountNgn is number && data.subscriptionAmountNgn >= 0 && data.subscriptionAmountNgn <= 1000000
+        && isValidOptionalDateId(data.subscriptionExpiresAt)
+        && data.accountStatus in ['active', 'suspended']
+        && data.authProvider in ['google', 'password']
+        && data.lastLoginAt is timestamp
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -80,6 +101,86 @@ service cloud.firestore {
         && isValidId(data.uid) && data.uid == userId
         && data.email is string && data.email.size() <= 120
         && data.startingWeightKg is number && data.startingWeightKg >= 30 && data.startingWeightKg <= 300
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'grantedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'grantedAt'])
+        && isValidId(data.uid) && data.uid == userId
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && data.grantedAt is timestamp;
+    }
+
+    function isValidSiteSettings(data, settingId) {
+      return data.keys().hasAll([
+          'id', 'monthlyPriceNgn', 'planTitle', 'heroHeadline',
+          'announcementText', 'showAnnouncement', 'consultationBookingOpen',
+          'communityOpen', 'requireSubscriptionForPremium', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'monthlyPriceNgn', 'planTitle', 'heroHeadline',
+          'announcementText', 'showAnnouncement', 'consultationBookingOpen',
+          'communityOpen', 'requireSubscriptionForPremium', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == settingId
+        && data.monthlyPriceNgn is number && data.monthlyPriceNgn >= 0 && data.monthlyPriceNgn <= 1000000
+        && data.planTitle is string && data.planTitle.size() >= 1 && data.planTitle.size() <= 80
+        && data.heroHeadline is string && data.heroHeadline.size() >= 1 && data.heroHeadline.size() <= 160
+        && data.announcementText is string && data.announcementText.size() <= 240
+        && data.showAnnouncement is bool
+        && data.consultationBookingOpen is bool
+        && data.communityOpen is bool
+        && data.requireSubscriptionForPremium is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubscription(data, subscriptionId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'displayName', 'planName', 'amountNgn',
+          'paymentMethod', 'paymentReference', 'status',
+          'periodStartDate', 'periodEndDate', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'displayName', 'planName', 'amountNgn',
+          'paymentMethod', 'paymentReference', 'status',
+          'periodStartDate', 'periodEndDate', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == subscriptionId
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && data.planName is string && data.planName.size() >= 1 && data.planName.size() <= 80
+        && data.amountNgn is number && data.amountNgn >= 1000 && data.amountNgn <= 1000000
+        && data.paymentMethod in ['bank-transfer', 'card-checkout', 'coach-grant']
+        && data.paymentReference is string && data.paymentReference.size() <= 120
+        && data.status in ['pending', 'active', 'expired', 'cancelled']
+        && isValidDateId(data.periodStartDate)
+        && isValidDateId(data.periodEndDate)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConsultation(data, consultationId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'fullName', 'email', 'goalTrack',
+          'preferredDate', 'notes', 'status', 'coachNotes',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'fullName', 'email', 'goalTrack',
+          'preferredDate', 'notes', 'status', 'coachNotes',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == consultationId
+        && isValidId(data.uid)
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 60
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && data.goalTrack in ['weight-loss', 'keep-fit', 'healthy-eating']
+        && isValidDateId(data.preferredDate)
+        && data.notes is string && data.notes.size() <= 500
+        && data.status in ['new', 'scheduled', 'completed']
+        && data.coachNotes is string && data.coachNotes.size() <= 500
+        && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
@@ -200,51 +301,171 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    // Trusted admins registry
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdminEmail();
+      allow create: if isValidId(userId)
+        && isAdmin()
+        && isValidAdminRecord(incoming(), userId)
+        && incoming().grantedAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Public non-PII website controls managed by Admin
+    match /siteSettings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list: if false;
+      allow create: if isValidId(settingId)
+        && isAdmin()
+        && isValidSiteSettings(incoming(), settingId)
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId)
+        && isAdmin()
+        && isValidSiteSettings(incoming(), settingId)
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Monthly ₦20,000 subscription records
+    match /subscriptions/{subscriptionId} {
+      allow get: if isValidId(subscriptionId) && isVerifiedUser() && (existing().uid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (existing().uid == request.auth.uid || isAdminEmail());
+      allow create: if isValidId(subscriptionId)
+        && isVerifiedUser()
+        && isValidSubscription(incoming(), subscriptionId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (incoming().uid == request.auth.uid && incoming().status == 'pending')
+        );
+      allow update: if isValidId(subscriptionId)
+        && isVerifiedUser()
+        && isValidSubscription(incoming(), subscriptionId)
+        && incoming().id == existing().id
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (existing().uid == request.auth.uid
+            && existing().status == 'pending'
+            && incoming().status == 'pending'
+            && incoming().amountNgn == existing().amountNgn
+            && incoming().diff(existing()).affectedKeys().hasOnly(['paymentMethod', 'paymentReference', 'updatedAt']))
+        );
+      allow delete: if isValidId(subscriptionId)
+        && (isAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid && existing().status == 'pending'));
+    }
+
+    // Personal health consultation requests
+    match /consultations/{consultationId} {
+      allow get: if isValidId(consultationId) && isVerifiedUser() && (existing().uid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (existing().uid == request.auth.uid || isAdminEmail());
+      allow create: if isValidId(consultationId)
+        && isVerifiedUser()
+        && isValidConsultation(incoming(), consultationId)
+        && incoming().uid == request.auth.uid
+        && incoming().status == 'new'
+        && incoming().coachNotes == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(consultationId)
+        && isVerifiedUser()
+        && isValidConsultation(incoming(), consultationId)
+        && incoming().id == existing().id
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (existing().uid == request.auth.uid
+            && existing().status == 'new'
+            && incoming().status == 'new'
+            && incoming().coachNotes == existing().coachNotes
+            && incoming().diff(existing()).affectedKeys().hasOnly(['goalTrack', 'preferredDate', 'notes', 'updatedAt']))
+        );
+      allow delete: if isValidId(consultationId)
+        && (isAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid));
+    }
+
     // Users collection & private subcollections
     match /users/{userId} {
-      allow get: if isValidId(userId) && isOwner(userId);
-      allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isVerifiedUser() && (existing().uid == request.auth.uid || isAdminEmail());
       allow create: if isValidId(userId)
         && isOwner(userId)
         && isValidUserProfile(incoming(), userId)
+        && incoming().lastLoginAt == request.time
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (incoming().subscriptionPlan == 'free'
+            && incoming().subscriptionStatus == 'inactive'
+            && incoming().subscriptionExpiresAt == ''
+            && incoming().accountStatus == 'active')
+        );
       allow update: if isValidId(userId)
-        && isOwner(userId)
+        && (isOwner(userId) || isAdmin())
         && isValidUserProfile(incoming(), userId)
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName', 'goalTrack', 'targetWeightKg',
-            'dailyCalorieGoal', 'dailyStepsGoal', 'dailyWaterMlGoal',
-            'wearableDeviceName', 'notificationsEnabled',
-            'reminderMorningTime', 'reminderEveningTime', 'updatedAt'
-          ])
+          (!('subscriptionPlan' in existing())
+            && incoming().subscriptionPlan == 'free'
+            && incoming().subscriptionStatus == 'inactive'
+            && incoming().subscriptionAmountNgn == 20000
+            && incoming().subscriptionExpiresAt == ''
+            && incoming().accountStatus == 'active'
+            && incoming().lastLoginAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'subscriptionPlan', 'subscriptionStatus', 'subscriptionAmountNgn',
+              'subscriptionExpiresAt', 'accountStatus', 'authProvider',
+              'lastLoginAt', 'updatedAt'
+            ])) ||
+          (isOwner(userId)
+            && ('subscriptionPlan' in existing())
+            && incoming().subscriptionPlan == existing().subscriptionPlan
+            && incoming().subscriptionStatus == existing().subscriptionStatus
+            && incoming().subscriptionAmountNgn == existing().subscriptionAmountNgn
+            && incoming().subscriptionExpiresAt == existing().subscriptionExpiresAt
+            && incoming().accountStatus == existing().accountStatus
+            && (incoming().lastLoginAt == request.time || incoming().lastLoginAt == existing().lastLoginAt)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'goalTrack', 'targetWeightKg',
+              'dailyCalorieGoal', 'dailyStepsGoal', 'dailyWaterMlGoal',
+              'wearableDeviceName', 'notificationsEnabled',
+              'reminderMorningTime', 'reminderEveningTime',
+              'authProvider', 'lastLoginAt', 'updatedAt'
+            ]))
         );
-      allow delete: if isValidId(userId) && isOwner(userId);
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
 
       match /private/{docId} {
-        allow get: if isValidId(userId) && isValidId(docId) && isOwner(userId);
-        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow list: if isVerifiedUser() && (existing().uid == request.auth.uid || isAdminEmail());
         allow create: if isValidId(userId) && isValidId(docId)
           && isOwner(userId)
           && isValidUserPrivateInfo(incoming(), userId)
           && incoming().updatedAt == request.time;
         allow update: if isValidId(userId) && isValidId(docId)
-          && isOwner(userId)
+          && (isOwner(userId) || isAdmin())
           && isValidUserPrivateInfo(incoming(), userId)
           && incoming().uid == existing().uid
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'startingWeightKg', 'updatedAt']);
-        allow delete: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+        allow delete: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
       }
 
       match /dailyLogs/{dateId} {
-        allow get: if isValidId(userId) && isValidDateId(dateId) && isOwner(userId);
-        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow get: if isValidId(userId) && isValidDateId(dateId) && (isOwner(userId) || isAdmin());
+        allow list: if isVerifiedUser() && (existing().uid == request.auth.uid || isAdminEmail());
         allow create: if isValidId(userId) && isValidDateId(dateId)
           && isOwner(userId)
           && isValidDailyLog(incoming(), userId, dateId)
@@ -260,12 +481,12 @@ service cloud.firestore {
             'waterMl', 'sleepHours', 'avgHeartRate', 'wearableSource',
             'completedWorkouts', 'focusNote', 'updatedAt'
           ]);
-        allow delete: if isValidId(userId) && isValidDateId(dateId) && isOwner(userId);
+        allow delete: if isValidId(userId) && isValidDateId(dateId) && (isOwner(userId) || isAdmin());
       }
 
       match /mealLogs/{logId} {
-        allow get: if isValidId(userId) && isValidId(logId) && isOwner(userId);
-        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(logId) && (isOwner(userId) || isAdmin());
+        allow list: if isVerifiedUser() && (existing().uid == request.auth.uid || isAdminEmail());
         allow create: if isValidId(userId) && isValidId(logId)
           && isOwner(userId)
           && isValidMealLog(incoming(), userId)
@@ -279,12 +500,12 @@ service cloud.firestore {
             'dateId', 'mealSlot', 'title', 'calories',
             'proteinG', 'carbsG', 'fatG', 'notes', 'photoDataUrl'
           ]);
-        allow delete: if isValidId(userId) && isValidId(logId) && isOwner(userId);
+        allow delete: if isValidId(userId) && isValidId(logId) && (isOwner(userId) || isAdmin());
       }
 
       match /progressPhotos/{photoId} {
-        allow get: if isValidId(userId) && isValidId(photoId) && isOwner(userId);
-        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(photoId) && (isOwner(userId) || isAdmin());
+        allow list: if isVerifiedUser() && (existing().uid == request.auth.uid || isAdminEmail());
         allow create: if isValidId(userId) && isValidId(photoId)
           && isOwner(userId)
           && isValidProgressPhoto(incoming(), userId)
@@ -295,14 +516,14 @@ service cloud.firestore {
           && incoming().uid == existing().uid
           && incoming().createdAt == existing().createdAt
           && incoming().diff(existing()).affectedKeys().hasOnly(['angle', 'weightKg', 'caption']);
-        allow delete: if isValidId(userId) && isValidId(photoId) && isOwner(userId);
+        allow delete: if isValidId(userId) && isValidId(photoId) && (isOwner(userId) || isAdmin());
       }
     }
 
     // Community Challenge Board
     match /challenges/{challengeId} {
       allow get: if isValidId(challengeId) && isVerifiedUser();
-      allow list: if isVerifiedUser() && existing().isActive == true;
+      allow list: if isVerifiedUser() && (existing().isActive == true || isAdminEmail());
       allow create: if isValidId(challengeId)
         && isVerifiedUser()
         && isValidChallenge(incoming(), challengeId)
