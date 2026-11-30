@@ -1,7 +1,9 @@
 import { initializeApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
   getAuth,
   GoogleAuthProvider,
+  setPersistence,
   signInWithPopup,
   signOut,
 } from 'firebase/auth';
@@ -27,6 +29,10 @@ export const db = initializeFirestore(
 );
 
 export const auth = getAuth(app);
+void setPersistence(auth, browserLocalPersistence).catch((err) => {
+  console.warn('Could not enable local auth persistence:', err);
+});
+
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
@@ -56,12 +62,12 @@ export interface FirestoreErrorInfo {
   };
 }
 
-export function handleFirestoreError(
+export function buildFirestoreErrorInfo(
   error: unknown,
   operationType: OperationType,
   path: string | null
-): never {
-  const errInfo: FirestoreErrorInfo = {
+): FirestoreErrorInfo {
+  return {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
       userId: auth.currentUser?.uid,
@@ -78,6 +84,14 @@ export function handleFirestoreError(
     operationType,
     path,
   };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo = buildFirestoreErrorInfo(error, operationType, path);
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
 }
@@ -97,7 +111,30 @@ async function testConnection() {
 
 void testConnection();
 
+export function formatAuthError(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code)
+      : '';
+  switch (code) {
+    case 'auth/popup-blocked':
+      return 'Sign-in popup was blocked by your browser. Allow popups for this site and try again.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Sign-in popup was closed before completing login. Please try again.';
+    case 'auth/network-request-failed':
+      return 'Network connection interrupted during sign-in. Check your connection and retry.';
+    case 'auth/unauthorized-domain':
+      return 'This domain is not yet authorized in Firebase Authentication settings.';
+    default:
+      return error instanceof Error
+        ? error.message
+        : 'Unable to complete Google sign-in.';
+  }
+}
+
 export async function signInWithGoogle() {
+  await setPersistence(auth, browserLocalPersistence);
   return signInWithPopup(auth, googleProvider);
 }
 

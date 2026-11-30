@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   addDoc,
@@ -16,6 +16,7 @@ import {
 } from 'firebase/firestore';
 import {
   auth,
+  buildFirestoreErrorInfo,
   db,
   handleFirestoreError,
   OperationType,
@@ -77,6 +78,18 @@ export function createEmptyDailyLog(uid: string, dateId: string): DailyLog {
   };
 }
 
+function getTimestampMillis(ts: unknown): number {
+  if (
+    ts &&
+    typeof ts === 'object' &&
+    'toMillis' in ts &&
+    typeof (ts as { toMillis: () => number }).toMillis === 'function'
+  ) {
+    return (ts as { toMillis: () => number }).toMillis();
+  }
+  return Date.now();
+}
+
 export function useCoachData(selectedDateId: string) {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -88,11 +101,36 @@ export function useCoachData(selectedDateId: string) {
   const [activeChallengeId, setActiveChallengeId] = useState<string>(OFFICIAL_CHALLENGES[0].id);
   const [participants, setParticipants] = useState<ChallengeParticipant[]>([]);
   const [cheers, setCheers] = useState<ChallengeCheer[]>([]);
+  const [hasPendingSync, setHasPendingSync] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+
+  const activeChallengeIdRef = useRef(activeChallengeId);
+  activeChallengeIdRef.current = activeChallengeId;
+
+  const recordSyncState = useCallback((pendingWrites: boolean) => {
+    setHasPendingSync(pendingWrites);
+    if (!pendingWrites) {
+      setLastSyncedAt(
+        new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      );
+    }
+  }, []);
+
+  const reportListenerError = useCallback(
+    (err: unknown, op: OperationType, path: string) => {
+      const info = buildFirestoreErrorInfo(err, op, path);
+      console.error('Firestore Realtime Listener Error:', JSON.stringify(info));
+      setSyncError(info.error);
+    },
+    []
+  );
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (currentUser) => {
       setUser(currentUser);
       setAuthReady(true);
+      setSyncError(null);
       if (!currentUser) {
         setProfile(null);
         setDailyLogsByDate({});
@@ -101,6 +139,8 @@ export function useCoachData(selectedDateId: string) {
         setChallenges([]);
         setParticipants([]);
         setCheers([]);
+        setHasPendingSync(false);
+        setLastSyncedAt(null);
       }
     });
     return () => unsub();
@@ -111,15 +151,16 @@ export function useCoachData(selectedDateId: string) {
     if (!authReady || !user) return;
 
     const uid = user.uid;
-    const userPath = `users/${uid}`;
-    const privatePath = `users/${uid}/private/info`;
 
     const ensureUserDocs = async () => {
+      const userRef = doc(db, 'users', uid);
       try {
-        const userRef = doc(db, 'users', uid);
         const snap = await getDoc(userRef);
         if (!snap.exists()) {
-          const safeName = (user.displayName || 'Wendy Client').trim().slice(0, BLUEPRINT_LIMITS.DISPLAY_NAME_MAX) || 'Wendy Client';
+          const safeName =
+            (user.displayName || user.email?.split('@')[0] || 'Wendy Client')
+              .trim()
+              .slice(0, BLUEPRINT_LIMITS.DISPLAY_NAME_MAX) || 'Wendy Client';
           await setDoc(userRef, {
             uid,
             displayName: safeName,
@@ -144,7 +185,7 @@ export function useCoachData(selectedDateId: string) {
           });
         }
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `${userPath} / ${privatePath}`);
+        reportListenerError(err, OperationType.WRITE, `users/${uid}`);
       }
     };
 
@@ -168,28 +209,30 @@ export function useCoachData(selectedDateId: string) {
             });
           }
         } catch (err) {
-          handleFirestoreError(err, OperationType.CREATE, `challenges/${tpl.id}`);
+          reportListenerError(err, OperationType.CREATE, `challenges/${tpl.id}`);
         }
       }
     };
 
     void ensureUserDocs();
     void seedOfficialChallenges();
-  }, [authReady, user]);
+  }, [authReady, reportListenerError, user]);
 
-  // Listen to profile, dailyLogs, mealLogs, progressPhotos, challenges
+  // Real-time listeners for user data and challenges (never torn down on activeChallengeId change)
   useEffect(() => {
     if (!authReady || !user) return;
     const uid = user.uid;
 
     const unsubProfile = onSnapshot(
       doc(db, 'users', uid),
+      { includeMetadataChanges: true },
       (snap) => {
+        recordSyncState(snap.metadata.hasPendingWrites);
         if (snap.exists()) {
           setProfile(snap.data() as UserProfile);
         }
       },
-      (err) => handleFirestoreError(err, OperationType.GET, `users/${uid}`)
+      (err) => reportListenerError(err, OperationType.GET, `users/${uid}`)
     );
 
     const dailyQuery = query(
@@ -198,7 +241,9 @@ export function useCoachData(selectedDateId: string) {
     );
     const unsubDaily = onSnapshot(
       dailyQuery,
+      { includeMetadataChanges: true },
       (snap) => {
+        recordSyncState(snap.metadata.hasPendingWrites);
         const map: Record<string, DailyLog> = {};
         snap.docs.forEach((d) => {
           const data = d.data() as DailyLog;
@@ -206,7 +251,7 @@ export function useCoachData(selectedDateId: string) {
         });
         setDailyLogsByDate(map);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/dailyLogs`)
+      (err) => reportListenerError(err, OperationType.LIST, `users/${uid}/dailyLogs`)
     );
 
     const mealQuery = query(
@@ -215,15 +260,20 @@ export function useCoachData(selectedDateId: string) {
     );
     const unsubMeals = onSnapshot(
       mealQuery,
+      { includeMetadataChanges: true },
       (snap) => {
+        recordSyncState(snap.metadata.hasPendingWrites);
         const rows = snap.docs.map((d) => ({
           id: d.id,
           ...(d.data() as Omit<MealLog, 'id'>),
         }));
-        rows.sort((a, b) => (b.dateId > a.dateId ? 1 : -1));
+        rows.sort((a, b) => {
+          if (b.dateId !== a.dateId) return b.dateId > a.dateId ? 1 : -1;
+          return getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt);
+        });
         setMealLogs(rows);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/mealLogs`)
+      (err) => reportListenerError(err, OperationType.LIST, `users/${uid}/mealLogs`)
     );
 
     const photoQuery = query(
@@ -232,15 +282,20 @@ export function useCoachData(selectedDateId: string) {
     );
     const unsubPhotos = onSnapshot(
       photoQuery,
+      { includeMetadataChanges: true },
       (snap) => {
+        recordSyncState(snap.metadata.hasPendingWrites);
         const rows = snap.docs.map((d) => ({
           id: d.id,
           ...(d.data() as Omit<ProgressPhoto, 'id'>),
         }));
-        rows.sort((a, b) => (b.dateId > a.dateId ? 1 : -1));
+        rows.sort((a, b) => {
+          if (b.dateId !== a.dateId) return b.dateId > a.dateId ? 1 : -1;
+          return getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt);
+        });
         setProgressPhotos(rows);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/progressPhotos`)
+      (err) => reportListenerError(err, OperationType.LIST, `users/${uid}/progressPhotos`)
     );
 
     const challengeQuery = query(
@@ -252,11 +307,11 @@ export function useCoachData(selectedDateId: string) {
       (snap) => {
         const rows = snap.docs.map((d) => d.data() as Challenge);
         setChallenges(rows);
-        if (rows.length > 0 && !rows.some((c) => c.id === activeChallengeId)) {
+        if (rows.length > 0 && !rows.some((c) => c.id === activeChallengeIdRef.current)) {
           setActiveChallengeId(rows[0].id);
         }
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'challenges')
+      (err) => reportListenerError(err, OperationType.LIST, 'challenges')
     );
 
     return () => {
@@ -266,9 +321,9 @@ export function useCoachData(selectedDateId: string) {
       unsubPhotos();
       unsubChallenges();
     };
-  }, [authReady, user, activeChallengeId]);
+  }, [authReady, recordSyncState, reportListenerError, user]);
 
-  // Listen to active challenge participants & cheers
+  // Real-time listeners for active challenge leaderboard & cheers
   useEffect(() => {
     if (!authReady || !user || !activeChallengeId) return;
 
@@ -278,13 +333,18 @@ export function useCoachData(selectedDateId: string) {
     );
     const unsubParticipants = onSnapshot(
       pQuery,
+      { includeMetadataChanges: true },
       (snap) => {
+        recordSyncState(snap.metadata.hasPendingWrites);
         const rows = snap.docs.map((d) => d.data() as ChallengeParticipant);
-        rows.sort((a, b) => b.points - a.points);
+        rows.sort((a, b) => {
+          if (b.points !== a.points) return b.points - a.points;
+          return b.streakDays - a.streakDays;
+        });
         setParticipants(rows);
       },
       (err) =>
-        handleFirestoreError(
+        reportListenerError(
           err,
           OperationType.LIST,
           `challenges/${activeChallengeId}/participants`
@@ -297,15 +357,18 @@ export function useCoachData(selectedDateId: string) {
     );
     const unsubCheers = onSnapshot(
       cQuery,
+      { includeMetadataChanges: true },
       (snap) => {
+        recordSyncState(snap.metadata.hasPendingWrites);
         const rows = snap.docs.map((d) => ({
           id: d.id,
           ...(d.data() as Omit<ChallengeCheer, 'id'>),
         }));
-        setCheers(rows.slice(-20).reverse());
+        rows.sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
+        setCheers(rows.slice(0, 30));
       },
       (err) =>
-        handleFirestoreError(
+        reportListenerError(
           err,
           OperationType.LIST,
           `challenges/${activeChallengeId}/cheers`
@@ -316,7 +379,7 @@ export function useCoachData(selectedDateId: string) {
       unsubParticipants();
       unsubCheers();
     };
-  }, [authReady, user, activeChallengeId]);
+  }, [activeChallengeId, authReady, recordSyncState, reportListenerError, user]);
 
   const currentDailyLog: DailyLog = user
     ? dailyLogsByDate[selectedDateId] ?? createEmptyDailyLog(user.uid, selectedDateId)
@@ -377,11 +440,42 @@ export function useCoachData(selectedDateId: string) {
         reminderEveningTime: string;
       }>
     ) => {
-      if (!user || !profile) return;
+      if (!user) return;
       const uid = user.uid;
+      const userRef = doc(db, 'users', uid);
+
+      if (!profile) {
+        const safeName =
+          (patch.displayName || user.displayName || user.email?.split('@')[0] || 'Wendy Client')
+            .trim()
+            .slice(0, BLUEPRINT_LIMITS.DISPLAY_NAME_MAX) || 'Wendy Client';
+        try {
+          await setDoc(userRef, {
+            uid,
+            displayName: safeName,
+            goalTrack: patch.goalTrack ?? 'weight-loss',
+            targetWeightKg: patch.targetWeightKg ?? 64.0,
+            dailyCalorieGoal: patch.dailyCalorieGoal ?? 1750,
+            dailyStepsGoal: patch.dailyStepsGoal ?? 10000,
+            dailyWaterMlGoal: patch.dailyWaterMlGoal ?? 2250,
+            wearableDeviceName: patch.wearableDeviceName ?? '',
+            notificationsEnabled: patch.notificationsEnabled ?? false,
+            reminderMorningTime: patch.reminderMorningTime ?? '07:30',
+            reminderEveningTime: patch.reminderEveningTime ?? '19:30',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.CREATE, `users/${uid}`);
+        }
+        return;
+      }
+
       const safePatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
       if (patch.displayName !== undefined) {
-        safePatch.displayName = patch.displayName.trim().slice(0, BLUEPRINT_LIMITS.DISPLAY_NAME_MAX) || profile.displayName;
+        safePatch.displayName =
+          patch.displayName.trim().slice(0, BLUEPRINT_LIMITS.DISPLAY_NAME_MAX) ||
+          profile.displayName;
       }
       if (patch.goalTrack !== undefined) safePatch.goalTrack = patch.goalTrack;
       if (patch.targetWeightKg !== undefined) {
@@ -410,7 +504,7 @@ export function useCoachData(selectedDateId: string) {
       }
 
       try {
-        await updateDoc(doc(db, 'users', uid), safePatch);
+        await updateDoc(userRef, safePatch);
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
       }
@@ -652,6 +746,10 @@ export function useCoachData(selectedDateId: string) {
     setActiveChallengeId,
     participants,
     cheers,
+    hasPendingSync,
+    lastSyncedAt,
+    syncError,
+    clearSyncError: () => setSyncError(null),
     saveDailyLog,
     updateProfileSettings,
     addMealLog,

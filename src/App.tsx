@@ -3,14 +3,17 @@ import {
   Activity,
   Bell,
   Camera,
+  Cloud,
   Dumbbell,
   Home,
-  LogOut,
+  RefreshCw,
+  User as UserIcon,
   Users,
   Utensils,
   WifiOff,
   X,
 } from 'lucide-react';
+import { AccountModal } from './components/AccountModal';
 import { CommunityView } from './components/CommunityView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { HomeView } from './components/HomeView';
@@ -21,7 +24,7 @@ import { TrainView } from './components/TrainView';
 import { VaultView } from './components/VaultView';
 import { getTodayDateId, useCoachData } from './hooks/useCoachData';
 import { useOnlineStatus, usePushNotifications } from './hooks/usePWA';
-import { signInWithGoogle, signOutUser } from './lib/firebase';
+import { formatAuthError, signInWithGoogle, signOutUser } from './lib/firebase';
 import { AppTab, GoalTrack, PlansSubTab, TrainingSession } from './types/coach';
 
 const NAV_ITEMS: {
@@ -42,6 +45,9 @@ function CoachWendyShell() {
   const [selectedDateId, setSelectedDateId] = useState<string>(() => getTodayDateId());
   const [liveHeartRate, setLiveHeartRate] = useState<number | null>(null);
   const [connectedDeviceName, setConnectedDeviceName] = useState<string | null>(null);
+
+  const [showAccountModal, setShowAccountModal] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string>('');
 
   const isOnline = useOnlineStatus();
@@ -59,6 +65,10 @@ function CoachWendyShell() {
     setActiveChallengeId,
     participants,
     cheers,
+    hasPendingSync,
+    lastSyncedAt,
+    syncError,
+    clearSyncError,
     saveDailyLog,
     updateProfileSettings,
     addMealLog,
@@ -89,14 +99,21 @@ function CoachWendyShell() {
     [mealLogs, selectedDateId]
   );
 
-  const handleSignIn = async () => {
+  const openSignInPrompt = () => {
     setAuthError('');
+    setShowAccountModal(true);
+  };
+
+  const handleGoogleSignIn = async () => {
+    setAuthError('');
+    setSigningIn(true);
     try {
       await signInWithGoogle();
+      setShowAccountModal(false);
     } catch (err) {
-      setAuthError(
-        err instanceof Error ? err.message : 'Google sign-in could not be completed.'
-      );
+      setAuthError(formatAuthError(err));
+    } finally {
+      setSigningIn(false);
     }
   };
 
@@ -186,28 +203,36 @@ function CoachWendyShell() {
 
           <div className="flex items-center gap-2.5 shrink-0">
             <PWAInstallButton />
-            {authReady &&
-              (user ? (
-                <button
-                  type="button"
-                  onClick={() => void signOutUser()}
-                  title="Sign out"
-                  className="min-h-[38px] sm:min-h-[40px] inline-flex items-center gap-2 rounded-xl border border-[#DCE4F2] bg-[#F4F7FC] hover:bg-[#EBF1FA] px-3 text-xs font-semibold text-[#0B1F3A] transition-colors whitespace-nowrap shrink-0"
-                >
-                  <span className="max-w-[90px] truncate">
-                    {profile?.displayName || user.displayName || 'Account'}
-                  </span>
-                  <LogOut className="w-3.5 h-3.5 text-[#4A5F7D]" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleSignIn}
-                  className="min-h-[38px] sm:min-h-[40px] rounded-xl bg-[#0B1F3A] hover:bg-[#14325C] px-4 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0"
-                >
-                  Sign In
-                </button>
-              ))}
+            {!authReady ? (
+              <div className="min-h-[38px] px-3 inline-flex items-center gap-1.5 text-xs text-[#4A5F7D]">
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                <span>Loading</span>
+              </div>
+            ) : user ? (
+              <button
+                type="button"
+                onClick={() => setShowAccountModal(true)}
+                className="min-h-[38px] sm:min-h-[40px] inline-flex items-center gap-2 rounded-xl border border-[#DCE4F2] bg-[#F4F7FC] hover:bg-[#EBF1FA] px-3 text-xs font-semibold text-[#0B1F3A] transition-colors whitespace-nowrap shrink-0"
+              >
+                {hasPendingSync ? (
+                  <RefreshCw className="w-3.5 h-3.5 text-[#1D4ED8] animate-spin shrink-0" />
+                ) : (
+                  <Cloud className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
+                )}
+                <span className="max-w-[100px] truncate">
+                  {profile?.displayName || user.displayName || 'Profile'}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={openSignInPrompt}
+                className="min-h-[38px] sm:min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-[#0B1F3A] hover:bg-[#14325C] px-4 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0"
+              >
+                <UserIcon className="w-3.5 h-3.5" />
+                Sign In
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -223,10 +248,10 @@ function CoachWendyShell() {
           </div>
         )}
 
-        {authError && (
-          <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-2.5 text-xs text-rose-800 flex items-center justify-between gap-3">
-            <span>{authError}</span>
-            <button type="button" onClick={() => setAuthError('')} aria-label="Dismiss auth error">
+        {syncError && (
+          <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-2.5 text-xs text-amber-900 flex items-center justify-between gap-3">
+            <span>Real-time sync notice: {syncError}</span>
+            <button type="button" onClick={clearSyncError} aria-label="Dismiss sync notice">
               <X className="w-4 h-4" />
             </button>
           </div>
@@ -264,7 +289,7 @@ function CoachWendyShell() {
         {activeTab === 'home' && (
           <HomeView
             isSignedIn={Boolean(user)}
-            onSignIn={handleSignIn}
+            onSignIn={openSignInPrompt}
             onNavigate={handleNavigate}
             onSelectTrackPreset={handleSelectTrackPreset}
           />
@@ -273,7 +298,7 @@ function CoachWendyShell() {
         {activeTab === 'today' && (
           <TodayView
             isSignedIn={Boolean(user)}
-            onSignIn={handleSignIn}
+            onSignIn={openSignInPrompt}
             selectedDateId={selectedDateId}
             onSelectDate={setSelectedDateId}
             profile={profile}
@@ -328,7 +353,7 @@ function CoachWendyShell() {
             {plansSubTab === 'meals' ? (
               <MealsView
                 isSignedIn={Boolean(user)}
-                onSignIn={handleSignIn}
+                onSignIn={openSignInPrompt}
                 selectedDateId={selectedDateId}
                 dailyCalorieGoal={profile?.dailyCalorieGoal ?? 1750}
                 todayMeals={todayMeals}
@@ -338,7 +363,7 @@ function CoachWendyShell() {
             ) : (
               <TrainView
                 isSignedIn={Boolean(user)}
-                onSignIn={handleSignIn}
+                onSignIn={openSignInPrompt}
                 selectedDateId={selectedDateId}
                 dailyLog={currentDailyLog}
                 liveHeartRate={liveHeartRate}
@@ -351,7 +376,7 @@ function CoachWendyShell() {
         {activeTab === 'vault' && (
           <VaultView
             isSignedIn={Boolean(user)}
-            onSignIn={handleSignIn}
+            onSignIn={openSignInPrompt}
             selectedDateId={selectedDateId}
             currentWeightKg={currentDailyLog.weightKg}
             progressPhotos={progressPhotos}
@@ -366,7 +391,7 @@ function CoachWendyShell() {
           <CommunityView
             isSignedIn={Boolean(user)}
             currentUid={user?.uid ?? null}
-            onSignIn={handleSignIn}
+            onSignIn={openSignInPrompt}
             challenges={challenges}
             activeChallengeId={activeChallengeId}
             onSelectChallenge={setActiveChallengeId}
@@ -380,6 +405,23 @@ function CoachWendyShell() {
           />
         )}
       </main>
+
+      {/* Account Sign-In & Real-Time Profile Settings Modal */}
+      <AccountModal
+        isOpen={showAccountModal}
+        onClose={() => setShowAccountModal(false)}
+        user={user}
+        profile={profile}
+        signingIn={signingIn}
+        authError={authError}
+        hasPendingSync={hasPendingSync}
+        lastSyncedAt={lastSyncedAt}
+        onGoogleSignIn={handleGoogleSignIn}
+        onSignOut={async () => {
+          await signOutUser();
+        }}
+        onSaveProfile={updateProfileSettings}
+      />
 
       {/* Mobile Fixed Bottom Thumb-Zone Navigation (60px height) */}
       <nav
