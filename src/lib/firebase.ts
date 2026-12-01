@@ -15,8 +15,10 @@ import {
 } from 'firebase/auth';
 import {
   doc,
+  Firestore,
   getDocFromServer,
   initializeFirestore,
+  memoryLocalCache,
   persistentLocalCache,
   persistentMultipleTabManager,
 } from 'firebase/firestore';
@@ -30,15 +32,36 @@ export const FIREBASE_AUTH_SETTINGS_URL = `https://console.firebase.google.com/p
 export const FIREBASE_AUTH_PROVIDERS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`;
 export const FIREBASE_AUTH_USERS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/users`;
 
-export const db = initializeFirestore(
-  app,
-  {
-    localCache: persistentLocalCache({
-      tabManager: persistentMultipleTabManager(),
-    }),
-  },
-  firebaseConfig.firestoreDatabaseId
-);
+function createFirestoreClient(): Firestore {
+  const transportSettings = {
+    experimentalForceLongPolling: true,
+    experimentalLongPollingOptions: { timeoutSeconds: 15 },
+  };
+  try {
+    return initializeFirestore(
+      app,
+      {
+        ...transportSettings,
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch (err) {
+    console.warn('Falling back to in-memory Firestore cache:', err);
+    return initializeFirestore(
+      app,
+      {
+        ...transportSettings,
+        localCache: memoryLocalCache(),
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  }
+}
+
+export const db = createFirestoreClient();
 
 export const auth = getAuth(app);
 void setPersistence(auth, browserLocalPersistence).catch((err) => {
@@ -109,6 +132,9 @@ export function handleFirestoreError(
 }
 
 async function testConnection() {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {

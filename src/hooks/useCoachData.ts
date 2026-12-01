@@ -138,6 +138,7 @@ function detectAuthProvider(user: User): AuthProviderType {
 export function useCoachData(selectedDateId: string) {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [isEmailVerified, setIsEmailVerified] = useState(false);
   const [hasAdminDoc, setHasAdminDoc] = useState(false);
 
   const [siteSettings, setSiteSettings] = useState<SiteSettings>(DEFAULT_SITE_SETTINGS);
@@ -166,7 +167,6 @@ export function useCoachData(selectedDateId: string) {
   activeChallengeIdRef.current = activeChallengeId;
   const recordedLoginSessionRef = useRef<string | null>(null);
 
-  const isEmailVerified = Boolean(user?.emailVerified);
   const isAdmin = Boolean(
     user &&
       isEmailVerified &&
@@ -194,6 +194,7 @@ export function useCoachData(selectedDateId: string) {
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (currentUser) => {
       setUser(currentUser);
+      setIsEmailVerified(Boolean(currentUser?.emailVerified));
       setAuthReady(true);
       setSyncError(null);
       if (!currentUser) {
@@ -221,14 +222,12 @@ export function useCoachData(selectedDateId: string) {
 
   const refreshVerificationStatus = useCallback(async () => {
     const refreshed = await refreshCurrentUser();
+    const verified = Boolean(refreshed?.emailVerified);
+    setIsEmailVerified(verified);
     if (refreshed) {
-      // Clone-free state refresh so React re-evaluates emailVerified immediately
-      setUser(auth.currentUser ? ({ ...auth.currentUser } as User) : null);
-      if (auth.currentUser) {
-        setUser(auth.currentUser);
-      }
+      setUser(refreshed);
     }
-    return Boolean(auth.currentUser?.emailVerified);
+    return verified;
   }, []);
 
   // Public site settings listener (available to visitors & signed-in clients)
